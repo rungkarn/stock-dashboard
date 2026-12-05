@@ -5,7 +5,7 @@ REM GitHub Actions redeploys the page after the push. Log: logs\set_refresh.log
 REM Override the interpreter with:  set PY=C:\path\to\python.exe
 setlocal
 cd /d "%~dp0.."
-if not defined PY set "PY=D:\currentWork\programming\anaconda3\envs\stock\python.exe"
+if not defined PY set "PY=%LOCALAPPDATA%\miniforge3\envs\stock\python.exe"
 if not exist "%PY%" set "PY=python"
 if not exist logs mkdir logs
 call :main >> "logs\set_refresh.log" 2>&1
