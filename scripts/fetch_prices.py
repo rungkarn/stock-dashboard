@@ -1,4 +1,4 @@
-"""Fetch daily OHLCV for every symbol in symbols.json from Yahoo Finance (SET = "<SYM>.BK")
+"""Fetch daily OHLCV for every symbol in symbols.json (holdings, watchlist and the SET100 list used only by the backtest) from Yahoo Finance (SET = "<SYM>.BK")
 and rebuild data/summary.json (trend metrics the dashboard table reads).
 
 set.or.th blocks data-center IPs (GitHub Actions / cloud), Yahoo does not — so this runs
@@ -269,6 +269,16 @@ def metrics(doc, bench_ret3m=None):
     }
 
 
+def universe(cfg):
+    """(groups, extra): `groups` = holdings/watchlist shown on the dashboard; `extra` = SET100
+    members that are NOT in groups — their prices feed the backtest only (never summary.json)."""
+    groups = {s: "holding" for s in cfg.get("holdings", [])}
+    for s in cfg.get("watchlist", []):
+        groups.setdefault(s, "watch")
+    extra = [s for s in dict.fromkeys(cfg.get("set100", [])) if s not in groups]
+    return groups, extra
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("symbols", nargs="*")
@@ -277,10 +287,8 @@ def main():
     a = ap.parse_args()
 
     cfg = json.loads(SYMBOLS.read_text(encoding="utf-8"))
-    groups = {s: "holding" for s in cfg.get("holdings", [])}
-    for s in cfg.get("watchlist", []):
-        groups.setdefault(s, "watch")
-    todo = a.symbols or [BENCHMARK, *groups]
+    groups, extra = universe(cfg)
+    todo = a.symbols or [BENCHMARK, *groups, *extra]
     PRICES.mkdir(parents=True, exist_ok=True)
 
     failed = []

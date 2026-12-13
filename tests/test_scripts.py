@@ -204,5 +204,32 @@ class TestWeekly(unittest.TestCase):
         self.assertTrue(ws.week_facts("X", b, b[-5][0])["below200"])
 
 
+
+class TestUniverses(unittest.TestCase):
+    CFG = {"holdings": ["AAA", "BBB"], "watchlist": ["CCC", "AAA"], "set100": ["BBB", "DDD", "DDD", "EEE"]}
+
+    def test_backtest_split(self):
+        u = bt.split_universes(self.CFG)
+        self.assertEqual(u["holdings"], ["AAA", "BBB", "CCC"])
+        self.assertEqual(u["set100"], ["BBB", "DDD", "EEE"])
+        self.assertEqual(bt.split_universes({"holdings": ["A"]})["set100"], [])
+
+    def test_fetch_extra_only_outside_dashboard(self):
+        groups, extra = fp.universe(self.CFG)
+        self.assertEqual(groups, {"AAA": "holding", "BBB": "holding", "CCC": "watch"})
+        self.assertEqual(extra, ["DDD", "EEE"])       # BBB already a holding -> not extra
+
+    def test_sync_set100_members(self):
+        import json
+        import tempfile
+        import sync_symbols as sy
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(sy.set100_members(d))
+            rows = [{"symbol": "ZZZ", "in_SET100": True, "yield": 5}, {"symbol": "AAA", "in_SET100": True},
+                    {"symbol": "QQQ", "in_SET100": False}, {"symbol": "NNN"}]
+            (Path(d) / "dividend_picks.json").write_text(json.dumps({"rows": rows}), encoding="utf-8")
+            self.assertEqual(sy.set100_members(d), ["AAA", "ZZZ"])
+
+
 if __name__ == "__main__":
     unittest.main()

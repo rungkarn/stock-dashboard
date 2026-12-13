@@ -10,6 +10,10 @@ simple holding rule would have worked best on these stocks?
 * Rule comparison: every ~month (21 bars) hold an equal-weight basket of the liquid stocks that
   pass a rule; compound the baskets; compare with TDEX (total return).
 
+Two universes: the stocks in symbols.json holdings+watchlist (top-level keys of backtest.json) and
+today's SET100 members (symbols.json "set100", nested under key "set100"; prices are fetched only
+for the backtest).
+
 Reads local files only -> data/backtest.json
 
     python scripts/backtest.py
@@ -310,26 +314,46 @@ def run(symbols, bench, set_divs):
     result["rules"] = {"dates": ([first] if first else []) + dates_out, "months": months, "items": rules_out}
     result["period"] = [start, end]
     result["div_coverage"] = div_cover
+    result["n_symbols"] = len({o[1] for rows in obs.values() for o in rows})
     return result
+
+
+def split_universes(cfg):
+    """{"holdings": [...], "set100": [...]} from symbols.json. SET100 may overlap holdings."""
+    holdings = list(dict.fromkeys(cfg.get("holdings", []) + cfg.get("watchlist", [])))
+    set100 = list(dict.fromkeys(cfg.get("set100", [])))
+    return {"holdings": holdings, "set100": set100}
+
+
+def describe(res, label):
+    h = res["horizons"]["63"]["liquid"]
+    best_k, best = max(((k, v) for k, v in res["rules"]["items"].items() if k != "bench"), key=lambda kv: kv[1]["total"])
+    return (f"backtest[{label}] {res['period']} {res['n_symbols']}/{res['n_universe']} symbols with prices, "
+            f"{res['div_coverage']} with dividends (total return): 63d liquid strong_up "
+            f"{h['groups']['strong_up'].get('mean')}% vs strong_down {h['groups']['strong_down'].get('mean')}%, "
+            f"IC {h['ic_mean']}; best rule: {best_k} {best['total']}% vs TDEX {res['rules']['items']['bench']['total']}%")
 
 
 def main():
     cfg = json.loads(SYMBOLS.read_text(encoding="utf-8"))
-    symbols = list(dict.fromkeys(cfg.get("holdings", []) + cfg.get("watchlist", [])))
+    uni = split_universes(cfg)
     set_divs = load_set_divs()
     bench = load(BENCHMARK, {})
     if not bench:
         print("benchmark prices missing", file=sys.stderr)
         return 1
-    res = run(symbols, bench, set_divs)
-    res.update(generated=dt.datetime.now(ICT).isoformat(timespec="minutes"), step=STEP, rebal=REBAL,
-               liquid_thb=LIQUID_THB, benchmark=BENCHMARK)
+    meta = dict(step=STEP, rebal=REBAL, liquid_thb=LIQUID_THB, benchmark=BENCHMARK)
+    res = run(uni["holdings"], bench, set_divs)
+    res["n_universe"] = len(uni["holdings"])
+    res.update(generated=dt.datetime.now(ICT).isoformat(timespec="minutes"), **meta)
+    print(describe(res, "holdings"))
+    # second universe: today's SET100 members (survivorship bias, see README 1.8.1); same keys, nested
+    if uni["set100"]:
+        r2 = run(uni["set100"], bench, set_divs)
+        r2["n_universe"] = len(uni["set100"])
+        res["set100"] = r2
+        print(describe(r2, "set100"))
     OUT.write_text(json.dumps(res, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    h = res["horizons"]["63"]["liquid"]
-    best_k, best = max(((k, v) for k, v in res["rules"]["items"].items() if k != "bench"), key=lambda kv: kv[1]["total"])
-    print(f"backtest {res['period']} (total return): 63d liquid strong_up {h['groups']['strong_up'].get('mean')}% vs "
-          f"strong_down {h['groups']['strong_down'].get('mean')}%, IC {h['ic_mean']}; best rule: {best_k} "
-          f"{best['total']}% vs TDEX {res['rules']['items']['bench']['total']}%")
     return 0
 
 

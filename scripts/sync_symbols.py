@@ -12,6 +12,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def set100_members(src):
+    """Symbols whose `in_SET100` flag is true in dividend_picks.json (symbols only, nothing else)."""
+    p = Path(src) / "dividend_picks.json"
+    if not p.exists():
+        return None
+    rows = json.loads(p.read_text(encoding="utf-8")).get("rows", [])
+    return sorted({r["symbol"].strip() for r in rows if r.get("in_SET100") and r.get("symbol")})
+
+
 def main(private_repo):
     src = Path(private_repo) / "data"
     port = json.loads((src / "portfolio_dividend.json").read_text(encoding="utf-8"))
@@ -22,10 +31,14 @@ def main(private_repo):
 
     out = ROOT / "symbols.json"
     old = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
-    doc = {"holdings": holdings, "watchlist": watch}
+    set100 = set100_members(src)
+    if set100 is None:      # keep the old list if the private file is missing
+        set100 = old.get("set100", [])
+    doc = {"holdings": holdings, "watchlist": watch, "set100": set100}
     out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     added = set(holdings + watch) - set(old.get("holdings", []) + old.get("watchlist", []))
     removed = set(old.get("holdings", []) + old.get("watchlist", [])) - set(holdings + watch)
+    print(f"{len(set100)} set100 (backtest only)")
     print(f"{len(holdings)} holdings, {len(watch)} watchlist  +{sorted(added)}  -{sorted(removed)}")
 
 

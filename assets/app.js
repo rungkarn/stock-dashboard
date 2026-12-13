@@ -265,9 +265,20 @@
     if (b) openDetail(b.dataset.sym);
   });
 
-  let bt = null;
-  const btState = { h: "63", u: "liquid", ret: "tr", on: new Set(["all", "above200", "yield4_above200", "score5", "bench"]) };
-  fetch("data/backtest.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((j) => { bt = j; renderBacktest(); }).catch(() => {});
+  let bt = null, btAll = null;   // btAll = whole backtest.json, bt = the universe picked in the toggle
+  const btState = { set: "holdings", h: "63", u: "liquid", ret: "tr", on: new Set(["all", "above200", "yield4_above200", "score5", "bench"]) };
+  fetch("data/backtest.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((j) => {
+    btAll = j;
+    if (j && !j.set100) $("#btSet").hidden = true;
+    pickBtUniverse();
+    renderBacktest();
+  }).catch(() => {});
+  // top-level keys = stocks I hold; j.set100 = same structure for today's SET100 members
+  function pickBtUniverse() {
+    bt = btAll && btState.set === "set100" && btAll.set100 ? btAll.set100 : btAll;
+    $("#btNote").hidden = !(btAll && bt === btAll.set100);
+  }
+  segHandlerBt("#btSet", "set");
   segHandlerBt("#btHorizon", "h");
   segHandlerBt("#btUniverse", "u");
   segHandlerBt("#btRet", "ret");
@@ -277,7 +288,8 @@
       if (!b) return;
       $(id).querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
       btState[key] = b.dataset.v;
-      renderBacktest(true);
+      if (key === "set") pickBtUniverse();
+      renderBacktest(key !== "set");
     });
   }
 
@@ -285,7 +297,7 @@
     if (!bt) return;
     $("#btCard").hidden = false;
     const H = (btState.ret === "px" && bt.horizons_price ? bt.horizons_price : bt.horizons)[btState.h][btState.u];
-    $("#btPeriod").textContent = `${bt.period[0]} → ${bt.period[1]} · ${H.n_symbols} หุ้น · อัปเดต ${bt.generated.replace("T", " ")}`;
+    $("#btPeriod").textContent = `${bt.period[0]} → ${bt.period[1]} · ${H.n_symbols} หุ้น${bt === btAll ? "" : " (SET100 วันนี้)"} · อัปเดต ${btAll.generated.replace("T", " ")}`;
     const su = H.groups.strong_up, sd = H.groups.strong_down;
     const ic = H.ic_mean;
     const power = ic == null ? "ไม่พอประเมิน" : Math.abs(ic) < 0.02 ? "แทบไม่มี" : Math.abs(ic) < 0.05 ? "อ่อนมาก" : Math.abs(ic) < 0.1 ? "อ่อน–ปานกลาง" : "ดี";

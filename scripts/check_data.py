@@ -57,6 +57,28 @@ else:
     if stale:
         warnings.append(f"no trades for >10 days (suspended?): {stale}")
 
+# SET100 list: prices are kept for the backtest only (not in summary.json) -> just need the files
+sys.path.insert(0, str(ROOT / "scripts"))
+from fetch_prices import price_path  # noqa: E402
+
+set100 = cfg.get("set100", [])
+if set100:
+    gone = [s for s in set100 if not price_path(s).exists()]
+    if len(gone) > 0.2 * len(set100):
+        errors.append(f"{len(gone)} of {len(set100)} set100 price files missing: {gone[:10]}")
+    elif gone:
+        warnings.append(f"set100 without price file: {gone}")
+    leaked = [s for s in set100 if s not in symbols and summary and s in {r["symbol"] for r in summary.get("rows", [])}]
+    if leaked:
+        errors.append(f"set100-only symbols leaked into summary.json: {leaked[:10]}")
+bt = load("data/backtest.json")
+if bt:
+    for name, u in (("holdings", bt), ("set100", bt.get("set100"))):
+        if u is None:
+            continue
+        if not u.get("rules", {}).get("items") or "63" not in u.get("horizons", {}):
+            errors.append(f"backtest.json {name}: horizons/rules missing")
+
 info = load("data/set_info.json")
 if info:
     for sym, r in info.get("rows", {}).items():

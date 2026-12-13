@@ -172,6 +172,10 @@
       <span class="hint" id="btPeriod"></span>
     </div>
     <div class="toolbar">
+      <div class="seg" id="btSet">
+        <button data-v="holdings" class="on">หุ้นที่ถือ</button>
+        <button data-v="set100">SET100</button>
+      </div>
       <div class="seg" id="btHorizon">
         <button data-v="21">1 เดือนถัดไป</button>
         <button data-v="63" class="on">3 เดือนถัดไป</button>
@@ -185,6 +189,7 @@
         <button data-v="px">ราคาอย่างเดียว</button>
       </div>
     </div>
+    <p class="hint" id="btNote" hidden>SET100: ใช้รายชื่อสมาชิก SET100 <b>ณ วันนี้</b> ย้อนดูราคา ~5 ปี จึงมี survivorship bias (หุ้นที่เติบโตจนเข้าดัชนีดูดีเกินจริง) — ใช้เปรียบเทียบ<b>กฎ</b> ไม่ใช่ประเมินผลตอบแทนในอนาคต</p>
     <p class="verdict" id="btVerdict"></p>
     <div class="bt-bars" id="btBars"></div>
     <h3 class="sec">เทียบกฎการถือหุ้น <span class="hint" id="btRulesHint"></span></h3>
