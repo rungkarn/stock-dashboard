@@ -7,6 +7,7 @@ anywhere. Only `requests` is needed.
     python scripts/fetch_prices.py            # incremental (last 1 month merged into history)
     python scripts/fetch_prices.py --full     # re-download 2 years for every symbol
     python scripts/fetch_prices.py WHA DELTA  # only these symbols
+    python scripts/fetch_prices.py --closes-only  # skip today's bar before 17:15 Thai time
 """
 import argparse
 import datetime as dt
@@ -32,6 +33,7 @@ KEEP_DAYS = 5 * 366 + 31
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36"}
 WIN_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.I)
 ICT = dt.timezone(dt.timedelta(hours=7))
+CLOSE_FINAL = dt.time(17, 15)  # Thai time: SET closes ~16:40 and Yahoo is ~30 min late
 
 
 def yahoo_ticker(sym):
@@ -97,13 +99,24 @@ def merge_divs(old, new):
     return out
 
 
-def update_symbol(sym, full, session):
+def final_bars(bars, now):
+    """`bars` (date -> bar) without today's bar while its close is not final; `now` = aware datetime."""
+    local = now.astimezone(ICT)
+    if local.time() >= CLOSE_FINAL:
+        return bars
+    today = local.date().isoformat()
+    return {d: b for d, b in bars.items() if d != today}
+
+
+def update_symbol(sym, full, session, closes_only=False):
     path = price_path(sym)
     old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
     res = fetch_chart(sym, FULL_RANGE if (full or old is None) else INC_RANGE, session)
     if res is None:
         return old, False
     meta, new, new_divs = to_bars(res)
+    if closes_only:
+        new = final_bars(new, dt.datetime.now(ICT))
     merged = {b[0]: b for b in (old or {}).get("bars", [])}
     merged.update(new)
     cutoff = (dt.date.today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
@@ -316,6 +329,7 @@ def main():
     ap.add_argument("symbols", nargs="*")
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--no-fetch", action="store_true", help="only rebuild summary.json")
+    ap.add_argument("--closes-only", action="store_true", help="skip today's bar until the close is final")
     a = ap.parse_args()
 
     cfg = json.loads(SYMBOLS.read_text(encoding="utf-8"))
@@ -327,7 +341,7 @@ def main():
     if not a.no_fetch:
         s = requests.Session()
         for i, sym in enumerate(todo, 1):
-            _, ok = update_symbol(sym, a.full, s)
+            _, ok = update_symbol(sym, a.full, s, a.closes_only)
             print(f"[{i}/{len(todo)}] {sym}: {'ok' if ok else 'FAILED'}")
             if not ok:
                 failed.append(sym)

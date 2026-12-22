@@ -84,6 +84,42 @@ class TestMetrics(unittest.TestCase):
         self.assertIsNone(fp.metrics(doc_from_closes([5.0])))
 
 
+class TestClosesOnly(unittest.TestCase):
+    BARS = {"2026-12-21": ["2026-12-21"], "2026-12-22": ["2026-12-22"]}
+
+    def days(self, hour, minute, tz=fp.ICT):
+        return sorted(fp.final_bars(self.BARS, dt.datetime(2026, 12, 22, hour, minute, tzinfo=tz)))
+
+    def test_today_dropped_before_cutoff(self):
+        self.assertEqual(self.days(11, 0), ["2026-12-21"])
+        self.assertEqual(self.days(17, 14), ["2026-12-21"])
+
+    def test_today_kept_from_cutoff(self):
+        self.assertEqual(self.days(17, 15), ["2026-12-21", "2026-12-22"])
+        self.assertEqual(self.days(23, 59), ["2026-12-21", "2026-12-22"])
+
+    def test_utc_now_converted(self):
+        self.assertEqual(self.days(10, 20, dt.timezone.utc), ["2026-12-21", "2026-12-22"])  # 17:20 Thai
+        self.assertEqual(self.days(10, 0, dt.timezone.utc), ["2026-12-21"])  # 17:00 Thai
+
+    def test_flag_controls_filter(self):
+        class Morning(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 22, 11, 0, tzinfo=tz)
+
+        ts = [int(dt.datetime(2026, 12, d, 10, 0, tzinfo=fp.ICT).timestamp()) for d in (21, 22)]
+        quote = {k: [1.0, 1.0] for k in ("open", "high", "low", "close", "volume")}
+        res = {"meta": {}, "timestamp": ts, "indicators": {"quote": [quote]}}
+        fake = types.SimpleNamespace(date=dt.date, datetime=Morning, timedelta=dt.timedelta, timezone=dt.timezone)
+        for closes_only, want in ((False, ["2026-12-21", "2026-12-22"]), (True, ["2026-12-21"])):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fp, "PRICES", Path(tmp)), \
+                    mock.patch.object(fp, "fetch_chart", return_value=res), mock.patch.object(fp, "dt", fake):
+                doc, ok = fp.update_symbol("TEST", False, None, closes_only)
+            self.assertTrue(ok)
+            self.assertEqual([b[0] for b in doc["bars"]], want)
+
+
 class TestHelpers(unittest.TestCase):
     def test_reserved_windows_names(self):
         self.assertEqual(fp.price_path("COM7").name, "COM7_.json")
