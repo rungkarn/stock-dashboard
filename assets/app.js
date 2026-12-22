@@ -38,50 +38,71 @@
 
   // ---------- private portfolio (browser-only; never sent anywhere) ----------
   const PORT_KEY = "trendboard-portfolio";
-  let port = null; // {loaded, source, pos: {SYM: {shares, cost}}}
+  // {loaded, source, pos: {SYM: {shares, cost, lots?: [{sym, nvdr, shares, cost}]}}} — lots keep NVDR (-R) apart
+  let port = null;
   try { port = JSON.parse(localStorage.getItem(PORT_KEY) || "null"); } catch (e) { port = null; }
 
   function parsePortfolio(j) {
     const pos = {};
-    const add = (sym, shares, cost) => {
+    const baseOf = (sym) => sym.replace(/-R$/, "");
+    const add = (sym, shares, cost, isLot = true) => {
       if (!sym || !(shares > 0)) return;
-      const p = pos[sym] || (pos[sym] = { shares: 0, amount: 0 });
+      const p = pos[baseOf(sym)] || (pos[baseOf(sym)] = { shares: 0, amount: 0, lots: [] });
       p.shares += shares;
       p.amount += shares * (cost || 0);
+      if (isLot) p.lots.push({ sym, nvdr: sym !== baseOf(sym), shares, cost: cost || 0 });
     };
-    if (j && Array.isArray(j.rows)) {
-      // data/portfolio_dividend.json — one row per underlying, NVDR already merged
-      j.rows.forEach((r) => add(String(r.base || r.Symbol || "").trim().split(/\s/)[0], +r.Shares, +r.Cost));
+    if (j && Array.isArray(j.lots) && j.lots.length) {
+      // data/portfolio_dividend.json — `lots` lists ordinary and NVDR positions separately
+      j.lots.forEach((l) => add(String(l.symbol || "").trim(), +l.shares, +l.cost));
+    } else if (j && Array.isArray(j.rows)) {
+      // older portfolio_dividend.json without `lots` — NVDR already merged into the underlying
+      j.rows.forEach((r) => add(String(r.base || r.Symbol || "").trim().split(/\s/)[0], +r.Shares, +r.Cost, false));
     } else if (j && typeof j === "object") {
       // portfolio_data.json — {SYM | SYM-R: {volume, avg_cost}}
       Object.entries(j).forEach(([k, v]) => {
         if (!v || typeof v !== "object" || !("volume" in v)) return;
-        add(k.replace(/-R$/, ""), +v.volume, +v.avg_cost);
+        add(k, +v.volume, +v.avg_cost);
       });
     }
     const out = {};
-    Object.entries(pos).forEach(([k, p]) => { out[k] = { shares: p.shares, cost: p.amount / p.shares }; });
+    Object.entries(pos).forEach(([k, p]) => {
+      out[k] = { shares: p.shares, cost: p.amount / p.shares };
+      if (p.lots.length) out[k].lots = p.lots.sort((a, b) => a.nvdr - b.nvdr);
+    });
     return out;
   }
+
+  const privFields = (r, p) => ({
+    p,
+    p_cost: p.cost || null,
+    p_pl: p.cost ? (r.close / p.cost - 1) * 100 : null,
+    p_value: r.close * p.shares,
+    p_yoc: r.f_divlast && p.cost ? r.f_divlast / p.cost * 100 : null,
+    p_income: r.f_divlast ? r.f_divlast * p.shares : null,
+  });
 
   function withPort(rows) {
     const pos = port && port.pos;
     const out = rows.map((r) => {
       const p = pos && pos[r.symbol];
       if (!p) return { ...r, p: null, p_cost: null, p_pl: null, p_value: null, p_weight: null, p_yoc: null, p_income: null };
-      return {
-        ...r, p,
-        p_cost: p.cost || null,
-        p_pl: p.cost ? (r.close / p.cost - 1) * 100 : null,
-        p_value: r.close * p.shares,
-        p_yoc: r.f_divlast && p.cost ? r.f_divlast / p.cost * 100 : null,
-        p_income: r.f_divlast ? r.f_divlast * p.shares : null,
-      };
+      return { ...r, ...privFields(r, p) };
     });
     const total = out.reduce((a, r) => a + (r.p_value || 0), 0);
     out.forEach((r) => { r.p_weight = r.p_value && total ? r.p_value / total * 100 : null; });
     return out;
   }
+
+  // Lists show one row per position: WHA and WHA-R (NVDR) each with its own cost and %P/L.
+  // Market counts (breadth, signals, calendar, income) keep using state.rows, one row per stock.
+  function lotRows(rows) {
+    return rows.flatMap((r) => !(r.p && r.p.lots) ? [r] : r.p.lots.map((l) => ({
+      ...r, ...privFields(r, l), disp: l.sym, nvdr: l.nvdr,
+      p_weight: r.p_weight == null ? null : r.p_weight * l.shares / r.p.shares,
+    })));
+  }
+  const symName = (r) => `<b>${esc(r.disp || r.symbol)}</b>${r.nvdr ? '<span class="nvdr">NVDR</span>' : ""}`;
 
   function applyPort() {
     state.rows = withPort(baseRows);
@@ -92,11 +113,14 @@
     if (!on && state.heatKey.startsWith("p_")) { state.heatKey = "r1m"; $("#heatPeriod").value = "r1m"; }
     if (!on && state.sort.startsWith("p_")) { state.sort = "score"; state.asc = false; }
     const matched = on ? state.rows.filter((r) => r.p).length : 0;
+    const lots = on ? Object.values(port.pos).flatMap((p) => p.lots || []) : [];
+    const split = lots.length ? ` · แยก NVDR ${lots.filter((l) => l.nvdr).length} รายการ` : " · ⚠️ ข้อมูลชุดนี้ยังรวม NVDR กับหุ้นแม่ — เลือกไฟล์ data/portfolio_dividend.json ใหม่เพื่อแยก";
     $("#portStatus").textContent = on
-      ? `โหลดแล้ว ${Object.keys(port.pos).length} หุ้น จากไฟล์ ${port.source} (${port.loaded}) · ตรงกับหุ้นที่มีกราฟใน dashboard ${matched} ตัว`
+      ? `โหลดแล้ว ${Object.keys(port.pos).length} หุ้น จากไฟล์ ${port.source} (${port.loaded}) · ตรงกับหุ้นที่มีกราฟใน dashboard ${matched} ตัว${split}`
       : "ยังไม่ได้โหลดข้อมูล";
   }
 
+  $("#listBtn").onclick = () => $("#stockList").scrollIntoView({ behavior: "smooth" });
   $("#portBtn").onclick = () => { $("#portDlg").hidden = false; };
   $("#portDlg").addEventListener("click", (e) => { if (e.target.closest("[data-pclose]")) $("#portDlg").hidden = true; });
   $("#portFile").addEventListener("change", async (e) => {
@@ -466,9 +490,10 @@
     $("#q").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function filtered() {
-    return state.rows.filter((r) =>
-      (!state.q || r.symbol.includes(state.q) || (r.name || "").toUpperCase().includes(state.q)) &&
+  function filtered(from = state.rows) {
+    const qBase = state.q.replace(/-R$/, "");
+    return from.filter((r) =>
+      (!state.q || (r.disp ? r.disp.includes(state.q) : r.symbol.includes(qBase)) || (r.name || "").toUpperCase().includes(state.q)) &&
       (!state.trend || r.trend === state.trend) &&
       (!state.sector || r.f_sector === state.sector) &&
       (state.group === "all" || r.group === state.group));
@@ -503,7 +528,7 @@
     return rows.map((r) => {
       const f = r.f || {};
       const priv = r.p ? `<div class="mrow priv">${mval("🔒 ทุน", priceFmt(r.p_cost))}${mval("%P/L", pctFmt(r.p_pl), cls(r.p_pl))}${mval("น้ำหนัก", plainPct(r.p_weight, 1))}${fund ? mval("YoC", plainPct(r.p_yoc, 2)) : ""}</div>` : "";
-      const head = `<div class="mhead"><span><b>${esc(r.symbol)}</b>${idxTag(r.f)}${r.group === "watch" ? '<span class="w">watch</span>' : ""}</span>
+      const head = `<div class="mhead"><span>${symName(r)}${idxTag(r.f)}${r.group === "watch" ? '<span class="w">watch</span>' : ""}</span>
         <span class="mprice">${priceFmt(r.close)} <small class="${cls(r.chg)}">${pctFmt(r.chg)}</small></span></div>`;
       if (!fund) {
         return `<div class="mcard" data-sym="${esc(r.symbol)}">${head}
@@ -529,7 +554,8 @@
     renderCalendar();
     renderIncome();
     renderWeekly();
-    const rows = filtered();
+    const perLot = state.view !== "heat" || state.heatKey.startsWith("p_");
+    const rows = filtered(perLot ? lotRows(state.rows) : state.rows);
     const k = state.sort, dir = state.asc ? 1 : -1;
     rows.sort((a, b) => {
       const x = a[k], y = b[k];
@@ -733,7 +759,7 @@
     sortMarks("#tbl");
     const ret = (v, lim) => `<td class="ret" style="background:${heatBg(v, lim)}">${pctFmt(v)}</td>`;
     $("#tbl tbody").innerHTML = rows.map((r) => `<tr data-sym="${esc(r.symbol)}">
-      <td class="sym l"><b>${esc(r.symbol)}</b>${r.group === "watch" ? '<span class="w">watch</span>' : ""}</td>
+      <td class="sym l">${symName(r)}${r.group === "watch" ? '<span class="w">watch</span>' : ""}</td>
       <td>${spark(r.spark)}</td>
       <td>${priceFmt(r.close)}</td>
       <td class="${cls(r.chg)}">${pctFmt(r.chg)}</td>
@@ -758,7 +784,7 @@
       const caps = (f.caps_3y || []);
       const capTags = caps.length ? [...new Set(caps.map((c) => c.type))].map((t) => caTag(t, `<small>${caps.filter((c) => c.type === t).length > 1 ? "×" + caps.filter((c) => c.type === t).length : ""}</small>`)).join(" ") : `<span class="muted">–</span>`;
       return `<tr data-sym="${esc(r.symbol)}">
-      <td class="sym l"><b>${esc(r.symbol)}</b>${idxTag(f)}${r.group === "watch" ? '<span class="w">watch</span>' : ""}</td>
+      <td class="sym l">${symName(r)}${idxTag(f)}${r.group === "watch" ? '<span class="w">watch</span>' : ""}</td>
       <td>${priceFmt(r.close)}</td>
       <td class="l">${trendBadge(r)}</td>
       <td class="ret" style="background:${seqBg(r.f_yield, 8)}">${plainPct(r.f_yield, 2)}</td>
@@ -784,7 +810,7 @@
   function renderHeat(rows) {
     const k = state.heatKey, lim = HEAT_LIM[k];
     const isSeq = k === "f_yield";
-    const cell = (r) => `<div class="cell" data-sym="${esc(r.symbol)}" style="background:${isSeq ? seqBg(r[k], lim) : heatBg(r[k], lim)}" title="${esc(r.name)}"><b>${esc(r.symbol)}</b><span>${isSeq ? plainPct(r[k], 2) : pctFmt(r[k])}</span></div>`;
+    const cell = (r) => `<div class="cell" data-sym="${esc(r.symbol)}" style="background:${isSeq ? seqBg(r[k], lim) : heatBg(r[k], lim)}" title="${esc(r.name)}"><b>${esc(r.disp || r.symbol)}</b><span>${isSeq ? plainPct(r[k], 2) : pctFmt(r[k])}</span></div>`;
     if (k.startsWith("p_")) rows = rows.filter((r) => r.p);
     const sorted = [...rows].sort((a, b) => (b[k] ?? -1e9) - (a[k] ?? -1e9));
     if (!state.bySector) { $("#heatView").innerHTML = `<div class="heat-grid">${sorted.map(cell).join("")}</div>`; return; }
@@ -811,6 +837,24 @@
     return out;
   }
 
+  // held both as ordinary shares and NVDR: one column each, plus the total
+  function lotTable(r) {
+    const cols = [...lotRows([r]), r];
+    const pl = (x) => x.p_value - (x.p.cost || 0) * x.p.shares;
+    const need = (x) => x.p.cost ? (x.p.cost / x.close - 1) * 100 : null;
+    const line = (label, f, c) => `<tr><td class="l">${label}</td>${cols.map((x) => `<td class="${c ? c(x) : ""}">${f(x)}</td>`).join("")}</tr>`;
+    return `<h3 class="sec">🔒 ที่ถืออยู่ แยกหุ้นแม่ / NVDR</h3><div class="table-wrap"><table class="fin lots">
+      <thead><tr><th></th>${cols.map((x) => `<th>${x.disp ? `${x.nvdr ? "NVDR" : "หุ้นแม่"} (${esc(x.disp)})` : "รวม"}</th>`).join("")}</tr></thead><tbody>
+      ${line("ทุนเฉลี่ย", (x) => `<b>${priceFmt(x.p_cost)}</b>`)}
+      ${line("%P/L", (x) => pctFmt(x.p_pl), (x) => cls(x.p_pl))}
+      ${line("กำไร/ขาดทุน (บาท)", (x) => `${pl(x) >= 0 ? "+" : "−"}${nf(0).format(Math.abs(pl(x)))}`, (x) => cls(pl(x)))}
+      ${line("จำนวนหุ้น", (x) => nf(0).format(x.p.shares))}
+      ${line("มูลค่า (บาท)", (x) => nf(0).format(x.p_value))}
+      ${line("น้ำหนักในพอร์ต", (x) => plainPct(x.p_weight, 1))}
+      ${line("ต้องขึ้นอีกเพื่อถึงทุน", (x) => need(x) > 0 ? pctFmt(need(x)) : "ถึงทุนแล้ว")}
+    </tbody></table></div>`;
+  }
+
   async function openDetail(sym, keepRange) {
     const r = state.rows.find((x) => x.symbol === sym);
     if (!r) return;
@@ -832,11 +876,13 @@
       ["Vol / เฉลี่ย 20 วัน", r.vol_ratio == null ? "–" : nf(2).format(r.vol_ratio) + "×"],
       ["มูลค่าซื้อขายเฉลี่ย 20 วัน", big(r.value20) + " บาท"], ["เทียบตลาด 3M", pctFmt(r.rs3m), cls(r.rs3m)],
     ];
-    if (r.p) {
+    const lots = (r.p && r.p.lots) || [];
+    $("#dLots").innerHTML = lots.length > 1 ? lotTable(r) : "";
+    if (r.p && lots.length < 2) {
       const need = r.p.cost ? (r.p.cost / r.close - 1) * 100 : null;
       const plBaht = r.p_value - r.p.cost * r.p.shares;
       stats.unshift(
-        ["🔒 ทุนเฉลี่ย", priceFmt(r.p.cost)], ["🔒 %P/L", pctFmt(r.p_pl), cls(r.p_pl)],
+        [`🔒 ทุนเฉลี่ย${lots.length && lots[0].nvdr ? " (NVDR)" : ""}`, priceFmt(r.p.cost)], ["🔒 %P/L", pctFmt(r.p_pl), cls(r.p_pl)],
         ["🔒 จำนวนหุ้น", nf(0).format(r.p.shares)], ["🔒 มูลค่า / น้ำหนัก", `${big(r.p_value)} · ${plainPct(r.p_weight, 1)}`],
         ["🔒 กำไร/ขาดทุน (บาท)", `${plBaht >= 0 ? "+" : "−"}${big(Math.abs(plBaht))}`, cls(plBaht)],
         ["🔒 ต้องขึ้นอีกเพื่อถึงทุน", need > 0 ? pctFmt(need) : "ถึงทุนแล้ว"],
@@ -987,16 +1033,17 @@
     });
     chartState.chart = chart;
     const pr = state.rows.find((x) => x.symbol === chartState.sym);
-    const cost = pr && pr.p && pr.p.cost;
+    // one dashed line per position, so NVDR and ordinary shares each show their own cost
+    const costs = (pr && pr.p ? pr.p.lots || [{ cost: pr.p.cost }] : []).filter((l) => l.cost);
     const candle = chart.addCandlestickSeries({
       upColor: up, downColor: dn, borderVisible: false, wickUpColor: up, wickDownColor: dn,
       priceLineVisible: false,
-      // keep the private cost line in view even when it is far from the visible prices
+      // keep the private cost lines in view even when they are far from the visible prices
       autoscaleInfoProvider: (orig) => {
         const res = orig();
-        if (res && res.priceRange && cost) {
-          res.priceRange.minValue = Math.min(res.priceRange.minValue, cost);
-          res.priceRange.maxValue = Math.max(res.priceRange.maxValue, cost);
+        if (res && res.priceRange && costs.length) {
+          res.priceRange.minValue = Math.min(res.priceRange.minValue, ...costs.map((l) => l.cost));
+          res.priceRange.maxValue = Math.max(res.priceRange.maxValue, ...costs.map((l) => l.cost));
         }
         return res;
       },
@@ -1027,9 +1074,10 @@
     });
     candle.setMarkers(markers);
     drawTrendStrip(bars);
-    if (cost) {
-      candle.createPriceLine({ price: cost, color: css("--ink-2"), lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "ทุน" });
-    }
+    costs.forEach((l) => candle.createPriceLine({
+      price: l.cost, color: css("--ink-2"), lineWidth: 1, axisLabelVisible: true, title: l.nvdr ? "ทุน NVDR" : "ทุน",
+      lineStyle: l.nvdr ? LightweightCharts.LineStyle.Dotted : LightweightCharts.LineStyle.Dashed,
+    }));
     fitRange();
 
     const idx = Object.fromEntries(bars.map((b, i) => [b[0], i]));
