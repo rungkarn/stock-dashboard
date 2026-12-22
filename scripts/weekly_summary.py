@@ -130,9 +130,11 @@ def build():
     as_of = summary["as_of"]
     events = []
     if info:
-        horizon = (dt.date.fromisoformat(as_of) + dt.timedelta(days=EVENT_DAYS + 3)).isoformat()
+        # "upcoming" counts from the run date: as_of can be days older than today
+        today = dt.datetime.now(ICT).date()
+        horizon = (today + dt.timedelta(days=EVENT_DAYS + 3)).isoformat()
         for e in info.get("upcoming", []):
-            if as_of < e["xdate"] <= horizon:
+            if today.isoformat() < e["xdate"] <= horizon:
                 events.append(e)
                 if e["type"] == "XR":
                     watch.setdefault(e["symbol"], []).append(f"XR เพิ่มทุน {thd(e['xdate'])} อัตรา {e.get('ratio', '')} — ระวังราคาต่อหุ้นถูก dilute")

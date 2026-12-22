@@ -2,10 +2,16 @@
 
     python -m unittest discover -s tests -v
 """
+import contextlib
 import datetime as dt
+import io
+import json
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -229,6 +235,89 @@ class TestUniverses(unittest.TestCase):
                     {"symbol": "QQQ", "in_SET100": False}, {"symbol": "NNN"}]
             (Path(d) / "dividend_picks.json").write_text(json.dumps({"rows": rows}), encoding="utf-8")
             self.assertEqual(sy.set100_members(d), ["AAA", "ZZZ"])
+
+
+def dated(*groups):
+    """price_dates() input: dated(("2026-12-18", 3), ...) -> 3 rows of that date, ..."""
+    return [{"date": day} for day, n in groups for _ in range(n)]
+
+
+class TestPriceDates(unittest.TestCase):
+    def test_majority_beats_max(self):
+        rows = dated(("2026-12-18", 130), ("2026-12-21", 2))
+        self.assertEqual(fp.price_dates(rows), ("2026-12-18", {"2026-12-21": 2}))
+
+    def test_all_same_date(self):
+        self.assertEqual(fp.price_dates(dated(("2026-12-18", 5))), ("2026-12-18", {}))
+
+    def test_tie_takes_newer(self):
+        rows = dated(("2026-12-21", 2), ("2026-12-18", 2))
+        self.assertEqual(fp.price_dates(rows), ("2026-12-21", {"2026-12-18": 2}))
+
+    def test_empty(self):
+        self.assertEqual(fp.price_dates([]), (None, {}))
+
+    def test_suspended_stock_is_listed_and_others_newest_first(self):
+        rows = dated(("2025-03-01", 1), ("2026-12-18", 10), ("2026-12-21", 2))
+        as_of, other = fp.price_dates(rows)
+        self.assertEqual(as_of, "2026-12-18")
+        self.assertEqual(list(other.items()), [("2026-12-21", 2), ("2025-03-01", 1)])
+
+
+class TestSummaryBuild(unittest.TestCase):
+    """main() / weekly build() on a temp data dir (no network, real data untouched)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        prices = self.dir / "prices"
+        prices.mkdir()
+        for target, name, value in ((fp, "PRICES", prices), (fp, "SUMMARY", self.dir / "summary.json"),
+                                    (fp, "SYMBOLS", self.dir / "symbols.json"), (ws, "DATA", self.dir)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        fp.SYMBOLS.write_text(json.dumps({"holdings": ["AAA", "BBB", "CCC"]}), encoding="utf-8")
+        # 2026-12-18 is the last bar of most symbols; CCC has one more day
+        for sym, days in (("TDEX", 10), ("AAA", 10), ("BBB", 10), ("CCC", 11)):
+            fp.price_path(sym).write_text(json.dumps(doc_from_closes([10.0] * days, start="2026-12-09")),
+                                          encoding="utf-8")
+
+    def rebuild(self):
+        with mock.patch.object(sys, "argv", ["fetch_prices.py", "--no-fetch"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(fp.main(), 0)
+        return json.loads(fp.SUMMARY.read_text(encoding="utf-8")), out.getvalue()
+
+    def test_dates_in_output(self):
+        # doc_from_closes names every doc TEST; only the dates matter here
+        s, printed = self.rebuild()
+        self.assertEqual(s["as_of"], "2026-12-18")
+        self.assertEqual(s["other_dates"], {"2026-12-19": 1})
+        self.assertEqual(list(s)[:3], ["generated", "as_of", "other_dates"])
+        self.assertIn("1 at other dates", printed)
+
+    def test_no_fetch_keeps_generated(self):
+        fp.SUMMARY.write_text(json.dumps({"generated": "2026-12-18T18:15+07:00"}), encoding="utf-8")
+        self.assertEqual(self.rebuild()[0]["generated"], "2026-12-18T18:15+07:00")
+
+    def test_event_window_starts_at_run_date(self):
+        class RunDay(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 23, 9, 0, tzinfo=tz)
+
+        row = {"symbol": "AAA", "date": "2026-12-18", "close": 10.0, "trend": "side", "signals": [], "r1w": 0.0}
+        fp.SUMMARY.write_text(json.dumps({"as_of": "2026-12-18", "rows": [row]}), encoding="utf-8")
+        xdates = ["2026-12-21", "2026-12-23", "2026-12-24", "2027-01-09", "2027-01-10"]
+        (self.dir / "set_info.json").write_text(
+            json.dumps({"upcoming": [{"symbol": "AAA", "type": "XD", "xdate": x} for x in xdates]}), encoding="utf-8")
+        fake = types.SimpleNamespace(date=dt.date, datetime=RunDay, timedelta=dt.timedelta)
+        with mock.patch.object(ws, "dt", fake):
+            w = ws.build()
+        self.assertEqual([e["xdate"] for e in w["events"]], ["2026-12-24", "2027-01-09"])
+        self.assertEqual(w["week"][1], "2026-12-18")
 
 
 if __name__ == "__main__":

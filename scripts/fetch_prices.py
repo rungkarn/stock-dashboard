@@ -15,6 +15,7 @@ import math
 import re
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import requests
@@ -279,6 +280,37 @@ def universe(cfg):
     return groups, extra
 
 
+def price_dates(rows):
+    """(as_of, other_dates): `as_of` = the price date most rows have (tie -> newer; None without
+    rows); `other_dates` = {date: row count} of every other date, newest first."""
+    counts = Counter(r["date"] for r in rows)
+    if not counts:
+        return None, {}
+    as_of = max(counts, key=lambda d: (counts[d], d))
+    return as_of, {d: counts[d] for d in sorted(counts, reverse=True) if d != as_of}
+
+
+def build_summary(rows, bench, missing, generated=None):
+    """The data/summary.json document; `generated` = keep an earlier price update time."""
+    as_of, other_dates = price_dates(rows)
+    return {
+        "generated": generated or dt.datetime.now(ICT).isoformat(timespec="minutes"),
+        "as_of": as_of,
+        "other_dates": other_dates,
+        "benchmark": bench and {**bench, "file": price_path(BENCHMARK).name},
+        "missing": missing,
+        "rows": rows,
+    }
+
+
+def previous_generated():
+    """"generated" of the existing summary.json, or None."""
+    try:
+        return json.loads(SUMMARY.read_text(encoding="utf-8")).get("generated")
+    except (OSError, ValueError):
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("symbols", nargs="*")
@@ -316,15 +348,12 @@ def main():
             m["file"] = price_path(sym).name
             rows.append(m)
     missing = [s for s in groups if s not in {r["symbol"] for r in rows}]
-    out = {
-        "generated": dt.datetime.now(ICT).isoformat(timespec="minutes"),
-        "as_of": max((r["date"] for r in rows), default=None),
-        "benchmark": bench and {**bench, "file": price_path(BENCHMARK).name},
-        "missing": missing,
-        "rows": rows,
-    }
+    # --no-fetch only rebuilds: it must not claim a new price update time
+    out = build_summary(rows, bench, missing, previous_generated() if a.no_fetch else None)
     SUMMARY.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"summary: {len(rows)} symbols, as of {out['as_of']}; missing: {missing or '-'}")
+    other = out["other_dates"]
+    mixed = f" ({sum(other.values())} at other dates: {other})" if other else ""
+    print(f"summary: {len(rows)} symbols, as of {out['as_of']}{mixed}; missing: {missing or '-'}")
     if failed:
         print(f"fetch failed: {failed}", file=sys.stderr)
     # fail the CI run only if almost everything failed (Yahoo down / blocked)

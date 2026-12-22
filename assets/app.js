@@ -404,7 +404,15 @@
     baseRows = s.rows.map((r) => withFund(r, info && info.rows[r.symbol]));
     applyPort();
     const d = new Date(s.as_of + "T00:00:00");
-    $("#asof").textContent = `ราคาปิด ${d.toLocaleDateString("th-TH", { dateStyle: "long" })} · ${s.rows.length} หุ้น · อัปเดตราคา ${s.generated.replace("T", " ")}` +
+    // stocks whose last price is not from the headline date: {date: count}, newest first
+    const other = Object.entries(s.other_dates || {});
+    const otherN = other.reduce((n, [, c]) => n + c, 0);
+    const otherList = other.slice(0, 3)
+      .map(([day, c]) => `${new Date(day + "T00:00:00").toLocaleDateString("th-TH", { day: "numeric", month: "short" })}: ${c}`)
+      .join(", ") + (other.length > 3 ? ", …" : "");
+    $("#asof").textContent = `ราคาปิด ${d.toLocaleDateString("th-TH", { dateStyle: "long" })}` +
+      (otherN ? ` · ⚠️ ${otherN} จาก ${s.rows.length} หุ้นเป็นราคาคนละวัน (${otherList})` : "") +
+      ` · ${s.rows.length} หุ้น · อัปเดตราคา ${s.generated.replace("T", " ")}` +
       (info ? ` · ข้อมูล SET ${info.generated.replace("T", " ")}` : "") +
       (s.missing.length ? ` · ไม่มีกราฟราคา: ${s.missing.join(", ")}` : "");
     buildTrendFilter();

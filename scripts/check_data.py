@@ -12,6 +12,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from fetch_prices import price_dates, price_path  # noqa: E402
+
 errors, warnings = [], []
 
 
@@ -56,11 +59,18 @@ else:
              (dt.date.fromisoformat(as_of) - dt.date.fromisoformat(r["date"])).days > 10]
     if stale:
         warnings.append(f"no trades for >10 days (suspended?): {stale}")
+    # warnings only: CI on push checks the committed summary.json without rebuilding it
+    common, other = price_dates(rows)
+    if other:
+        warnings.append(f"{sum(other.values())} of {len(rows)} symbols are not at the most common "
+                        f"price date {common}: {other}")
+    if as_of != common:
+        warnings.append(f"summary as_of {as_of} is not the most common price date {common}")
+    bench = summary.get("benchmark")
+    if bench and common and bench.get("date") != common:
+        warnings.append(f"benchmark date {bench.get('date')} differs from the most common price date {common}")
 
 # SET100 list: prices are kept for the backtest only (not in summary.json) -> just need the files
-sys.path.insert(0, str(ROOT / "scripts"))
-from fetch_prices import price_path  # noqa: E402
-
 set100 = cfg.get("set100", [])
 if set100:
     gone = [s for s in set100 if not price_path(s).exists()]
