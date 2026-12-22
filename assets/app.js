@@ -102,6 +102,16 @@
       p_weight: r.p_weight == null ? null : r.p_weight * l.shares / r.p.shares,
     })));
   }
+  // held but without price data here (suspended, debenture): still list their cost
+  function renderNoPrice() {
+    const have = new Set(baseRows.map((r) => r.symbol));
+    const list = Object.entries((port && port.pos) || {}).filter(([s]) => !have.has(s))
+      .flatMap(([s, p]) => p.lots || [{ sym: s, nvdr: false, shares: p.shares, cost: p.cost }])
+      .sort((a, b) => a.sym.localeCompare(b.sym));
+    $("#noPrice").innerHTML = list.length ? `<h3 class="sec">🔒 ถืออยู่ แต่ไม่มีข้อมูลราคาบนเว็บ <span class="hint">${list.length} ตัว · เปิดกราฟไม่ได้ และไม่นับในมูลค่ารวม</span></h3>
+      <div class="table-wrap"><table class="fin"><thead><tr><th class="l">หุ้น</th><th>ทุนเฉลี่ย</th><th>จำนวน</th><th>ทุนรวม (บาท)</th></tr></thead><tbody>${list.map((l) =>
+        `<tr><td class="l">${symName({ symbol: l.sym, nvdr: l.nvdr })}</td><td><b>${priceFmt(l.cost || null)}</b></td><td>${nf(0).format(l.shares)}</td><td>${l.cost ? nf(0).format(l.cost * l.shares) : "–"}</td></tr>`).join("")}</tbody></table></div>` : "";
+  }
   const symName = (r) => `<b>${esc(r.disp || r.symbol)}</b>${r.nvdr ? '<span class="nvdr">NVDR</span>' : ""}`;
 
   function applyPort() {
@@ -118,6 +128,7 @@
     $("#portStatus").textContent = on
       ? `โหลดแล้ว ${Object.keys(port.pos).length} หุ้น จากไฟล์ ${port.source} (${port.loaded}) · ตรงกับหุ้นที่มีกราฟใน dashboard ${matched} ตัว${split}`
       : "ยังไม่ได้โหลดข้อมูล";
+    renderNoPrice();
   }
 
   $("#listBtn").onclick = () => $("#stockList").scrollIntoView({ behavior: "smooth" });
@@ -134,6 +145,7 @@
       try { localStorage.setItem(PORT_KEY, JSON.stringify(port)); } catch (err) {}
       applyPort();
       render();
+      if (!$("#drawer").hidden && chartState.sym) openDetail(chartState.sym, true);
     } catch (err) {
       $("#portStatus").textContent = "อ่านไฟล์ไม่ได้: " + err.message;
     }
@@ -770,6 +782,8 @@
       <td class="sym l">${symName(r)}${r.group === "watch" ? '<span class="w">watch</span>' : ""}</td>
       <td>${spark(r.spark)}</td>
       <td>${priceFmt(r.close)}</td>
+      <td class="pcol"><b>${r.p ? priceFmt(r.p_cost) : ""}</b></td>
+      <td class="pcol ${cls(r.p_pl)}">${r.p ? pctFmt(r.p_pl) : ""}</td>
       <td class="${cls(r.chg)}">${pctFmt(r.chg)}</td>
       ${ret(r.r1w, 8)}${ret(r.r1m, 15)}${ret(r.r3m, 25)}${ret(r.r1y, 50)}
       <td class="l">${trendBadge(r)}</td>
@@ -778,8 +792,6 @@
       <td class="${r.vol_ratio >= 2 ? "" : "muted"}">${r.vol_ratio == null ? "–" : (r.vol_ratio >= 2 ? "<b>" : "") + nf(1).format(r.vol_ratio) + "×" + (r.vol_ratio >= 2 ? "</b>" : "")}</td>
       <td class="${r.rsi >= 70 || r.rsi <= 30 ? "" : "muted"}">${r.rsi == null ? "–" : Math.round(r.rsi)}</td>
       <td class="${cls(r.rs3m)}">${pctFmt(r.rs3m)}</td>
-      <td class="pcol">${r.p ? priceFmt(r.p_cost) : ""}</td>
-      <td class="pcol ${cls(r.p_pl)}">${r.p ? pctFmt(r.p_pl) : ""}</td>
       <td class="pcol">${r.p_weight == null ? "" : plainPct(r.p_weight, 1)}</td>
     </tr>`).join("");
   }
@@ -845,14 +857,16 @@
     return out;
   }
 
-  // held both as ordinary shares and NVDR: one column each, plus the total
+  // same table for every holding: one column per position, plus the total when there are two
   function lotTable(r) {
-    const cols = [...lotRows([r]), r];
+    const split = lotRows([r]);
+    const cols = split.length > 1 ? [...split, r] : split;
+    const head = (x) => x.disp ? `${x.nvdr ? "NVDR" : "หุ้นแม่"} (${esc(x.disp)})` : split.length > 1 ? "รวม" : "ที่ถือ (ยังไม่แยก NVDR)";
     const pl = (x) => x.p_value - (x.p.cost || 0) * x.p.shares;
     const need = (x) => x.p.cost ? (x.p.cost / x.close - 1) * 100 : null;
     const line = (label, f, c) => `<tr><td class="l">${label}</td>${cols.map((x) => `<td class="${c ? c(x) : ""}">${f(x)}</td>`).join("")}</tr>`;
-    return `<h3 class="sec">🔒 ที่ถืออยู่ แยกหุ้นแม่ / NVDR</h3><div class="table-wrap"><table class="fin lots">
-      <thead><tr><th></th>${cols.map((x) => `<th>${x.disp ? `${x.nvdr ? "NVDR" : "หุ้นแม่"} (${esc(x.disp)})` : "รวม"}</th>`).join("")}</tr></thead><tbody>
+    return `<h3 class="sec">🔒 ที่ถืออยู่${split.length > 1 ? " แยกหุ้นแม่ / NVDR" : ""}</h3><div class="table-wrap"><table class="fin lots">
+      <thead><tr><th></th>${cols.map((x) => `<th>${head(x)}</th>`).join("")}</tr></thead><tbody>
       ${line("ทุนเฉลี่ย", (x) => `<b>${priceFmt(x.p_cost)}</b>`)}
       ${line("%P/L", (x) => pctFmt(x.p_pl), (x) => cls(x.p_pl))}
       ${line("กำไร/ขาดทุน (บาท)", (x) => `${pl(x) >= 0 ? "+" : "−"}${nf(0).format(Math.abs(pl(x)))}`, (x) => cls(pl(x)))}
@@ -873,6 +887,11 @@
     $("#dTitle").innerHTML = `${esc(sym)} ${idxTag(r.f)}`;
     $("#dName").textContent = [r.name, r.f && r.f.sector, r.f && r.f.market].filter(Boolean).join(" · ");
     $("#dPrice").innerHTML = `<span class="big">${priceFmt(r.close)}</span><span class="${cls(r.chg)}">${pctFmt(r.chg, 2)}</span>${trendBadge(r)}<span class="hint">${r.date}</span>`;
+    // cost right under the price, so it is visible without scrolling past the chart
+    $("#dCost").innerHTML = r.p
+      ? lotRows([r]).map((x) => `<span>🔒 ทุน${x.nvdr ? " NVDR" : ""} <b>${priceFmt(x.p_cost)}</b> <b class="${cls(x.p_pl)}">${pctFmt(x.p_pl)}</b></span>`).join("")
+      : document.body.classList.contains("has-port") ? `<span class="hint">ไม่มีหุ้นนี้ในไฟล์พอร์ตที่โหลดไว้</span>`
+      : `<button class="pbtn" id="dLoadPort">🔒 เลือกไฟล์พอร์ต เพื่อดูราคาทุนของคุณ</button>`;
     const stats = [
       ["1 สัปดาห์", pctFmt(r.r1w), cls(r.r1w)], ["1 เดือน", pctFmt(r.r1m), cls(r.r1m)],
       ["3 เดือน", pctFmt(r.r3m), cls(r.r3m)], ["6 เดือน", pctFmt(r.r6m), cls(r.r6m)],
@@ -884,18 +903,7 @@
       ["Vol / เฉลี่ย 20 วัน", r.vol_ratio == null ? "–" : nf(2).format(r.vol_ratio) + "×"],
       ["มูลค่าซื้อขายเฉลี่ย 20 วัน", big(r.value20) + " บาท"], ["เทียบตลาด 3M", pctFmt(r.rs3m), cls(r.rs3m)],
     ];
-    const lots = (r.p && r.p.lots) || [];
-    $("#dLots").innerHTML = lots.length > 1 ? lotTable(r) : "";
-    if (r.p && lots.length < 2) {
-      const need = r.p.cost ? (r.p.cost / r.close - 1) * 100 : null;
-      const plBaht = r.p_value - r.p.cost * r.p.shares;
-      stats.unshift(
-        [`🔒 ทุนเฉลี่ย${lots.length && lots[0].nvdr ? " (NVDR)" : ""}`, priceFmt(r.p.cost)], ["🔒 %P/L", pctFmt(r.p_pl), cls(r.p_pl)],
-        ["🔒 จำนวนหุ้น", nf(0).format(r.p.shares)], ["🔒 มูลค่า / น้ำหนัก", `${big(r.p_value)} · ${plainPct(r.p_weight, 1)}`],
-        ["🔒 กำไร/ขาดทุน (บาท)", `${plBaht >= 0 ? "+" : "−"}${big(Math.abs(plBaht))}`, cls(plBaht)],
-        ["🔒 ต้องขึ้นอีกเพื่อถึงทุน", need > 0 ? pctFmt(need) : "ถึงทุนแล้ว"],
-      );
-    }
+    $("#dLots").innerHTML = r.p ? lotTable(r) : "";
     $("#dStats").innerHTML = stats.map(([k, v, c]) => `<div><div class="k">${k}</div><div class="v ${c || ""}">${v}</div></div>`).join("");
     $("#dFund").innerHTML = "";
     if (!keepRange) {
@@ -1008,7 +1016,10 @@
     chartState.sym = null;
     history.replaceState(null, "", location.pathname + location.search);
   }
-  $("#drawer").addEventListener("click", (e) => { if (e.target.closest("[data-close]")) closeDetail(); });
+  $("#drawer").addEventListener("click", (e) => {
+    if (e.target.closest("[data-close]")) closeDetail();
+    else if (e.target.closest("#dLoadPort")) $("#portDlg").hidden = false;
+  });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#drawer").hidden) closeDetail(); });
   $("#rangeSeg").addEventListener("click", (e) => {
     const b = e.target.closest("button");
